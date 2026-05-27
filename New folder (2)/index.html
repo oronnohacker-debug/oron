@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Global Private Call & Photo Share</title>
+    <script src="/socket.io/socket.io.js"></script>
+    <style>
+        * { box-sizing: border-box; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        body { background-color: #f0f2f5; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; }
+        .login-container { background: white; padding: 30px; border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); text-align: center; width: 350px; }
+        .login-container input { width: 100%; padding: 12px; margin-bottom: 15px; border: 1px solid #ddd; border-radius: 8px; }
+        .login-container button { width: 100%; padding: 12px; background: #007bff; border: none; color: white; border-radius: 8px; cursor: pointer; }
+        
+        .main-container { display: none; width: 90%; max-width: 800px; height: 85vh; background: white; border-radius: 12px; flex-direction: column; overflow: hidden; box-shadow: 0 4px 15px rgba(0,0,0,0.1); }
+        .chat-header { background: #007bff; color: white; padding: 15px; display: flex; justify-content: space-between; align-items: center; }
+        .call-btn { background: #28a745; border: none; color: white; padding: 8px 16px; border-radius: 6px; cursor: pointer; }
+        
+        .video-box { display: none; grid-template-columns: 1fr 1fr; gap: 10px; padding: 10px; background: #222; height: 220px; }
+        video { width: 100%; height: 100%; object-fit: cover; border-radius: 8px; background: #444; }
+        
+        .chat-body { flex: 1; padding: 20px; overflow-y: auto; background: #e5ddd5; display: flex; flex-direction: column; gap: 15px; }
+        .preview-img { max-width: 250px; max-height: 250px; border-radius: 8px; box-shadow: 0 2px 5px rgba(0,0,0,0.2); }
+        .my-pic { align-self: flex-end; border: 3px solid #007bff; }
+        .friend-pic { align-self: flex-start; border: 3px solid #28a745; }
+        
+        .chat-footer { padding: 15px; background: #f0f2f5; display: flex; gap: 10px; align-items: center; border-top: 1px solid #ddd; }
+        .file-label { background: #6c757d; color: white; padding: 10px 15px; border-radius: 8px; cursor: pointer; }
+        input[type="file"] { display: none; }
+    </style>
+</head>
+<body>
+
+    <!-- ১. পাসওয়ার্ড লগইন স্ক্রিন -->
+    <div class="login-container" id="loginBox">
+        <h2>🔒 International Connect</h2>
+        <p>কথা বলার আগে সঠিক পাসওয়ার্ড দিন</p>
+        <input type="password" id="passwordInput" placeholder="Enter Secret Password...">
+        <button onclick="checkPassword()">Login & Connect</button>
+    </div>
+
+    <!-- ২. মেইন চ্যাট ও ভিডিও ইন্টারফেস -->
+    <div class="main-container" id="mainInterface">
+        <div class="chat-header">
+            <span id="status">🔴 Waiting for Friend...</span>
+            <button class="call-btn" id="callBtn" onclick="startCall()">📞 Call Friend</button>
+        </div>
+
+        <div class="video-box" id="videoBox">
+            <video id="localVideo" autoplay muted playsinline></video>
+            <video id="remoteVideo" autoplay playsinline></video>
+        </div>
+
+        <div class="chat-body" id="chatBody"></div>
+
+        <div class="chat-footer">
+            <label class="file-label" for="photoInput">📷 Send Photo</label>
+            <input type="file" id="photoInput" accept="image/*" onchange="sendPhoto(event)">
+            <span id="fileName" style="color: #666; font-size: 14px;">কোনো ছবি পাঠানো হয়নি</span>
+        </div>
+    </div>
+
+    <script>
+        const socket = io();
+        const SECRET_PASSWORD = "আমাদেরগোপনপাসওয়ার্ড"; // আপনার পাসওয়ার্ড এখানে দিন
+        let localStream;
+        let peerConnection;
+        
+        // ফ্রি পাবলিক STUN সার্ভার (অন্য দেশের সাথে কানেক্ট করতে সাহায্য করে)
+        const config = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
+
+        function checkPassword() {
+            const input = document.getElementById('passwordInput').value;
+            if (input === SECRET_PASSWORD) {
+                document.getElementById('loginBox').style.display = 'none';
+                document.getElementById('mainInterface').style.display = 'flex';
+                document.getElementById('status').innerText = "🟢 Connected & Safe";
+            } else {
+                alert("ভুল পাসওয়ার্ড! সঠিক পাসওয়ার্ড দিন।");
+            }
+        }
+
+        // অন্য দেশ থেকে ফটো আসলে তা স্ক্রিনে দেখানো
+        socket.on('photo', (data) => {
+            displayPhoto(data, 'friend-pic');
+        });
+
+        function sendPhoto(event) {
+            const file = event.target.files[0];
+            if (file) {
+                const reader = new FileReader();
+                reader.onload = function(e) {
+                    const base64Data = e.target.result;
+                    displayPhoto(base64Data, 'my-pic');
+                    socket.emit('photo', base64Data); // বন্ধুর কাছে ফটো পাঠানো
+                };
+                reader.readAsDataURL(file);
+            }
+        }
+
+        function displayPhoto(src, className) {
+            const chatBody = document.getElementById('chatBody');
+            const img = document.createElement('img');
+            img.src = src;
+            img.classList.add('preview-img', className);
+            chatBody.appendChild(img);
+            chatBody.scrollTop = chatBody.scrollHeight;
+        }
+
+        // WebRTC ভিডিও কলিং লজিক
+        async function startCall() {
+            document.getElementById('videoBox').style.display = 'grid';
+            localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+            document.getElementById('localVideo').srcObject = localStream;
+
+            peerConnection = new RTCPeerConnection(config);
+            localStream.getTracks().forEach(track => peerConnection.addTrack(track, localStream));
+
+            peerConnection.onicecandidate = event => {
+                if (event.candidate) socket.emit('call-signal', { candidate: event.candidate });
+            };
+
+            peerConnection.ontrack = event => {
+                document.getElementById('remoteVideo').srcObject = event.streams[0];
+            };
+
+            const offer = await peerConnection.createOffer();
+            await peerConnection.setLocalDescription(offer);
+            socket.emit('call-signal', { offer: offer });
+        }
+
+        socket.on('call-signal', async (data) => {
+            if (!peerConnection) {
+                document.getElementById('videoBox').style.display = 'grid';
+                peerConnection = new RTCPeerConnection(config);
+                
+                if(!localStream) {
+                    localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+                    document.getElementById('localVideo').srcObject = localStream;
+                }
+                localStream.getTracks().forEach(track => peerConnection.addTrack(track, localStream));
+
+                peerConnection.onicecandidate = event => {
+                    if (event.candidate) socket.emit('call-signal', { candidate: event.candidate });
+                };
+
+                peerConnection.ontrack = event => {
+                    document.getElementById('remoteVideo').srcObject = event.streams[0];
+                };
+            }
+
+            if (data.offer) {
+                await peerConnection.setRemoteDescription(new RTCSessionDescription(data.offer));
+                const answer = await peerConnection.createAnswer();
+                await peerConnection.setLocalDescription(answer);
+                socket.emit('call-signal', { answer: answer });
+            } else if (data.answer) {
+                await peerConnection.setRemoteDescription(new RTCSessionDescription(data.answer));
+            } else if (data.candidate) {
+                await peerConnection.addIceCandidate(new RTCIceCandidate(data.candidate));
+            }
+        });
+    </script>
+</body>
+</html>
